@@ -1,0 +1,49 @@
+wg-quick: optionally route only the listed networks through the tunnel
+
+If /etc/wifiman-desktop/lan-routes (override the path with
+WG_QUICK_LAN_ROUTES) lists any networks, one per line, e.g. 192.168.1.0/24,
+route only those instead of the peers' allowed IPs (all traffic).
+
+--- a/wg-quick
++++ b/wg-quick
+@@ -25,6 +25,7 @@
+ POST_DOWN=( )
+ SAVE_CONFIG=0
+ CONFIG_FILE=""
++LAN_ROUTES_FILE="${WG_QUICK_LAN_ROUTES:-/etc/wifiman-desktop/lan-routes}"
+ PROGRAM="${0##*/}"
+ ARGS=( "$@" )
+ 
+@@ -338,6 +339,23 @@
+ 	_EOF
+ }
+ 
++# The networks to route through the tunnel: the peers' allowed IPs, unless
++# $LAN_ROUTES_FILE lists any networks (one per line, e.g. 192.168.1.0/24),
++# so that only those go through the tunnel.
++get_routes() {
++	local i routes=( )
++	if [[ -f $LAN_ROUTES_FILE ]]; then
++		while read -r i _ || [[ -n $i ]]; do
++			[[ $i =~ ^[0-9a-z:.]+/[0-9]+$ ]] && routes+=( "$i" )
++		done < "$LAN_ROUTES_FILE"
++	fi
++	if [[ ${#routes[@]} -gt 0 ]]; then
++		printf '%s\n' "${routes[@]}"
++	else
++		while read -r _ i; do for i in $i; do [[ $i =~ ^[0-9a-z:.]+/[0-9]+$ ]] && echo "$i"; done; done < <(wg show "$INTERFACE" allowed-ips)
++	fi
++}
++
+ cmd_up() {
+ 	local i
+ 	[[ -z $(ip link show dev "$INTERFACE" 2>/dev/null) ]] || die "\`$INTERFACE' already exists"
+@@ -350,7 +368,7 @@
+ 	done
+ 	set_mtu_up
+ 	set_dns
+-	for i in $(while read -r _ i; do for i in $i; do [[ $i =~ ^[0-9a-z:.]+/[0-9]+$ ]] && echo "$i"; done; done < <(wg show "$INTERFACE" allowed-ips) | sort -nr -k 2 -t /); do
++	for i in $(get_routes | sort -nr -k 2 -t /); do
+ 		add_route "$i"
+ 	done
+ 	execute_hooks "${POST_UP[@]}"

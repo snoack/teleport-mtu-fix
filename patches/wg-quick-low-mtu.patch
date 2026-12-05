@@ -1,0 +1,82 @@
+wg-quick: keep IPv6 working on low-MTU uplinks
+
+WiFiman Desktop lets wg-quick pick the tunnel MTU as uplink MTU minus 80. On
+uplinks with an MTU of 1280 (e.g. T-Mobile) that gives 1200, which is below
+the IPv6 minimum of 1280, so the kernel disables IPv6 on the interface. Adding
+the IPv6 default route then fails with "RTNETLINK answers: No such device", and
+WiFiman's health check, which runs over the tunnel's IPv6 addresses, fails too.
+
+When the MTU is below 1280, use 1280 on the interface, apply the real MTU to
+IPv4 routes, and keep IPv6 routes off the tunnel to avoid fragmentation.
+
+--- a/wg-quick
++++ b/wg-quick
+@@ -15,6 +15,7 @@
+ INTERFACE=""
+ ADDRESSES=( )
+ MTU=""
++ROUTE_MTU=""
+ DNS=( )
+ DNS_SEARCH=( )
+ TABLE=""
+@@ -122,10 +123,23 @@
+ 	cmd ip $proto address add "$1" dev "$INTERFACE"
+ }
+ 
++# WiFiman's health check runs over the tunnel's IPv6 addresses, and IPv6
++# requires an MTU of at least 1280. On low-MTU uplinks (e.g. T-Mobile at
++# 1280), use 1280 on the interface, apply the real MTU to IPv4 routes and
++# keep IPv6 routes off the tunnel to avoid fragmentation.
++set_if_mtu() {
++	local mtu=$1
++	if [[ $mtu =~ ^[0-9]+$ && $mtu -lt 1280 ]]; then
++		ROUTE_MTU=$mtu
++		mtu=1280
++	fi
++	cmd ip link set mtu "$mtu" up dev "$INTERFACE"
++}
++
+ set_mtu_up() {
+ 	local mtu=0 endpoint output
+ 	if [[ -n $MTU ]]; then
+-		cmd ip link set mtu "$MTU" up dev "$INTERFACE"
++		set_if_mtu "$MTU"
+ 		return
+ 	fi
+ 	while read -r _ endpoint; do
+@@ -138,7 +152,7 @@
+ 		[[ ( $output =~ mtu\ ([0-9]+) || ( $output =~ dev\ ([^ ]+) && $(ip link show dev "${BASH_REMATCH[1]}") =~ mtu\ ([0-9]+) ) ) && ${BASH_REMATCH[1]} -gt $mtu ]] && mtu="${BASH_REMATCH[1]}"
+ 	fi
+ 	[[ $mtu -gt 0 ]] || mtu=1500
+-	cmd ip link set mtu $(( mtu - 80 )) up dev "$INTERFACE"
++	set_if_mtu $(( mtu - 80 ))
+ }
+ 
+ resolvconf_iface_prefix() {
+@@ -167,14 +181,15 @@
+ add_route() {
+ 	local proto=-4
+ 	[[ $1 == *:* ]] && proto=-6
++	[[ $proto == -6 && -n $ROUTE_MTU ]] && return 0
+ 	[[ $TABLE != off ]] || return 0
+ 
+ 	if [[ -n $TABLE && $TABLE != auto ]]; then
+-		cmd ip $proto route add "$1" dev "$INTERFACE" table "$TABLE"
++		cmd ip $proto route add "$1" dev "$INTERFACE" ${ROUTE_MTU:+mtu $ROUTE_MTU} table "$TABLE"
+ 	elif [[ $1 == */0 ]]; then
+ 		add_default "$1"
+ 	else
+-		[[ -n $(ip $proto route show dev "$INTERFACE" match "$1" 2>/dev/null) ]] || cmd ip $proto route add "$1" dev "$INTERFACE"
++		[[ -n $(ip $proto route show dev "$INTERFACE" match "$1" 2>/dev/null) ]] || cmd ip $proto route add "$1" dev "$INTERFACE" ${ROUTE_MTU:+mtu $ROUTE_MTU}
+ 	fi
+ }
+ 
+@@ -222,7 +237,7 @@
+ 	[[ $1 == *:* ]] && proto=-6 iptables=ip6tables pf=ip6
+ 	cmd ip $proto rule add not fwmark $table table $table
+ 	cmd ip $proto rule add table main suppress_prefixlength 0
+-	cmd ip $proto route add "$1" dev "$INTERFACE" table $table
++	cmd ip $proto route add "$1" dev "$INTERFACE" ${ROUTE_MTU:+mtu $ROUTE_MTU} table $table
+ 
+ 	local marker="-m comment --comment \"wg-quick(8) rule for $INTERFACE\"" restore=$'*raw\n' nftable="wg-quick-$INTERFACE" nftcmd 
+ 	printf -v nftcmd '%sadd table %s %s\n' "$nftcmd" "$pf" "$nftable"
