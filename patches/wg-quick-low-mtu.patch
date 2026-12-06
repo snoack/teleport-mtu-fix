@@ -1,13 +1,19 @@
-wg-quick: keep IPv6 working on low-MTU uplinks
+wg-quick: use an MTU of 1280 to fit cellular paths and keep IPv6 working
 
-WiFiman Desktop lets wg-quick pick the tunnel MTU as uplink MTU minus 80. On
-uplinks with an MTU of 1280 (e.g. T-Mobile) that gives 1200, which is below
-the IPv6 minimum of 1280, so the kernel disables IPv6 on the interface. Adding
-the IPv6 default route then fails with "RTNETLINK answers: No such device", and
-WiFiman's health check, which runs over the tunnel's IPv6 addresses, fails too.
+WiFiman Desktop lets wg-quick pick the tunnel MTU as the local uplink's MTU
+minus 80. That goes wrong in two ways:
 
-When the MTU is below 1280, use 1280 on the interface, apply the real MTU to
-IPv4 routes, and keep IPv6 routes off the tunnel to avoid fragmentation.
+- On uplinks with an MTU of 1280 (e.g. T-Mobile) that gives 1200, which is
+  below the IPv6 minimum of 1280, so the kernel disables IPv6 on the
+  interface. Adding the IPv6 default route then fails with "RTNETLINK
+  answers: No such device", and WiFiman's health check, which runs over the
+  tunnel's IPv6 addresses, fails too.
+- On regular links that gives 1420, which is too large when the path has a
+  lower MTU further along (e.g. a cellular router with 1428). Path MTU
+  discovery doesn't work through the tunnel, so connections stall.
+
+Always use 1280 on the interface. When the computed MTU is even lower, apply
+it to IPv4 routes and keep IPv6 routes off the tunnel to avoid fragmentation.
 
 --- a/wg-quick
 +++ b/wg-quick
@@ -19,21 +25,19 @@ IPv4 routes, and keep IPv6 routes off the tunnel to avoid fragmentation.
  DNS=( )
  DNS_SEARCH=( )
  TABLE=""
-@@ -122,10 +123,23 @@
+@@ -122,10 +123,21 @@
  	cmd ip $proto address add "$1" dev "$INTERFACE"
  }
  
-+# WiFiman's health check runs over the tunnel's IPv6 addresses, and IPv6
-+# requires an MTU of at least 1280. On low-MTU uplinks (e.g. T-Mobile at
-+# 1280), use 1280 on the interface, apply the real MTU to IPv4 routes and
-+# keep IPv6 routes off the tunnel to avoid fragmentation.
++# The MTU computed from the local link can be too large for the actual path
++# (e.g. behind a cellular router), and path MTU discovery doesn't work through
++# the tunnel, so connections stall. Always use 1280, the IPv6 minimum, which
++# WiFiman's health check over the tunnel's IPv6 addresses requires. On uplinks
++# with an even lower MTU (e.g. T-Mobile at 1280), apply the real MTU to IPv4
++# routes and keep IPv6 routes off the tunnel to avoid fragmentation.
 +set_if_mtu() {
-+	local mtu=$1
-+	if [[ $mtu =~ ^[0-9]+$ && $mtu -lt 1280 ]]; then
-+		ROUTE_MTU=$mtu
-+		mtu=1280
-+	fi
-+	cmd ip link set mtu "$mtu" up dev "$INTERFACE"
++	[[ $1 =~ ^[0-9]+$ && $1 -lt 1280 ]] && ROUTE_MTU=$1
++	cmd ip link set mtu 1280 up dev "$INTERFACE"
 +}
 +
  set_mtu_up() {
@@ -44,7 +48,7 @@ IPv4 routes, and keep IPv6 routes off the tunnel to avoid fragmentation.
  		return
  	fi
  	while read -r _ endpoint; do
-@@ -138,7 +152,7 @@
+@@ -138,7 +150,7 @@
  		[[ ( $output =~ mtu\ ([0-9]+) || ( $output =~ dev\ ([^ ]+) && $(ip link show dev "${BASH_REMATCH[1]}") =~ mtu\ ([0-9]+) ) ) && ${BASH_REMATCH[1]} -gt $mtu ]] && mtu="${BASH_REMATCH[1]}"
  	fi
  	[[ $mtu -gt 0 ]] || mtu=1500
@@ -53,7 +57,7 @@ IPv4 routes, and keep IPv6 routes off the tunnel to avoid fragmentation.
  }
  
  resolvconf_iface_prefix() {
-@@ -167,14 +181,15 @@
+@@ -167,14 +179,15 @@
  add_route() {
  	local proto=-4
  	[[ $1 == *:* ]] && proto=-6
@@ -71,7 +75,7 @@ IPv4 routes, and keep IPv6 routes off the tunnel to avoid fragmentation.
  	fi
  }
  
-@@ -222,7 +237,7 @@
+@@ -222,7 +235,7 @@
  	[[ $1 == *:* ]] && proto=-6 iptables=ip6tables pf=ip6
  	cmd ip $proto rule add not fwmark $table table $table
  	cmd ip $proto rule add table main suppress_prefixlength 0
