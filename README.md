@@ -107,3 +107,8 @@ large for some cellular networks, by clamping the MTU of the routes added by
 Teleport, and could be run automatically from a udev rule. It doesn't help
 with WiFiman Desktop 1.3.0 on uplinks with an MTU of 1280, because connecting
 fails before the routes exist.
+
+## License
+
+The patches are [GPL-2.0-only](LICENSE), like the `wg-quick` script they
+apply to. The [legacy script](legacy/) is GPL-2.0-or-later.
